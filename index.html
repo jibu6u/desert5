@@ -1,24 +1,27 @@
 <!doctype html>
 <html lang="ko">
 <head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>VR Extrude Sequencer — Stereo (Base↔Pieces)</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Extrude Sequencer — Multi Upload + Alternate + Stereo/VR</title>
 <style>
   :root{ --bg:#0b1220; --panel:#0f1722; --fg:#e6eef6; --muted:#9fb0c7; --accent:#4fc3ff; }
   html,body{height:100%; margin:0; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,Segoe UI,Roboto,Noto Sans;}
-  #ui{position:fixed; left:12px; top:12px; width:400px; max-height:calc(100vh - 24px); overflow:auto; background:var(--panel); border:1px solid #173041; padding:12px; border-radius:10px; box-shadow:0 6px 18px #0009; z-index:60}
+  #ui{position:fixed; left:12px; top:12px; width:410px; max-height:calc(100vh - 24px); overflow:auto;
+      background:var(--panel); border:1px solid #173041; padding:12px; border-radius:10px; box-shadow:0 6px 18px #0009; z-index:60}
   label{display:block; font-size:13px; color:var(--muted); margin-top:8px}
   input[type=file]{width:100%}
   button{margin-top:8px; padding:8px 10px; border-radius:8px; border:none; cursor:pointer; font-weight:600}
   button.primary{background:linear-gradient(180deg,var(--accent),#0d8fb8); color:#05202b}
-  button.ghost{background:#111827; color:#e6eef6; border:1px solid #24323f}
+  button.ghost{background:#111827; color:var(--fg); border:1px solid #24323f}
   .row{display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap}
   .small{font-size:12px; color:var(--muted)}
   #canvasContainer{width:100%; height:100vh; overflow:hidden}
   input[type=range]{width:220px}
   .sliderRow{display:flex; gap:8px; align-items:center}
-  #piecesList{margin-top:8px; display:flex; flex-direction:column; gap:8px; max-height:260px; overflow:auto; padding:6px; border-radius:6px; background:#081018; border:1px solid #16202a}
+  #piecesList{margin-top:8px; display:flex; flex-direction:column; gap:8px; max-height:260px; overflow:auto;
+              padding:6px; border-radius:6px; background:#081018; border:1px solid #16202a;
+              overscroll-behavior:contain; -webkit-overflow-scrolling:touch; touch-action:pan-y}
   .pieceRow{display:flex; gap:8px; align-items:center; padding:6px; border-radius:8px; border:1px solid #20303f; background:#0a131c}
   .thumbSmall{width:56px; height:56px; object-fit:cover; background:#000; border-radius:6px; border:1px solid #20303f}
   .pieceMeta{flex:1; font-size:12px; color:var(--muted)}
@@ -31,8 +34,8 @@
 </head>
 <body>
   <div id="ui" aria-label="Controls">
-    <h3 style="margin:0 0 6px 0">VR Extrude Sequencer — Stereo</h3>
-    <div class="small">원본 1개 + 조각 최대 20개 | 순차/교대/양안 재생 | VR 지원</div>
+    <h3 style="margin:0 0 6px 0">Extrude Sequencer — Stereo/VR</h3>
+    <div class="small">원본 1개 + 조각 최대 20개 | 순차/교대/양안 | VR</div>
 
     <label>원본 이미지 (항상 1개만 유지, 새로 올리면 교체)</label>
     <input id="baseFile" type="file" accept="image/*">
@@ -93,33 +96,36 @@
   <div id="canvasContainer"></div>
 
 <script type="module">
+/* 모듈은 CDN 절대경로 사용 */
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/webxr/VRButton.js';
 
+/* ====== DOM ====== */
 const container = document.getElementById('canvasContainer');
 const piecesListEl = document.getElementById('piecesList');
 const enterVrBtn = document.getElementById('enterVrBtn');
 
+/* ====== Three / XR ====== */
 let renderer, scene, camera;
+let inVR = false;
+
+/* Stereo layers */
+const LAYER_MONO = 0, LAYER_LEFT = 1, LAYER_RIGHT = 2;
+let mapBaseToLeft = true;   // Base→Left ? else Right
+let splitPreview = false;   // PC Split SxS
+
+/* ====== Data ====== */
 let baseMesh = null;
 /** pieces: [{id, group, frontPlane, bodyMesh, texture, pixelW, pixelH, filename, thumbURL}] */
 let pieces = [];
 let animRunning = false;
-let xrSession = null;
-let inVR = false;
 
-/* Layers for stereo eyes */
-const LAYER_MONO = 0, LAYER_LEFT = 1, LAYER_RIGHT = 2;
-let mapBaseToLeft = true; // eye mapping
-
-/* Split preview */
-let splitPreview = false;
-
-/* ------------- init ------------- */
+/* ====== Init ====== */
 initThree();
 hookUI();
 checkWebXRAvailability();
 
+/* ---------- Three.js setup ---------- */
 function initThree(){
   renderer = new THREE.WebGLRenderer({ antialias:true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -128,7 +134,11 @@ function initThree(){
   renderer.xr.enabled = true;
   container.appendChild(renderer.domElement);
 
-  const btn = VRButton.createButton(renderer);
+  // WebXR Button(브라우저 제공 버튼)
+  const btn = VRButton.createButton(renderer, {
+    optionalFeatures: ['local-floor','dom-overlay'],
+    domOverlay: { root: document.body }
+  });
   btn.classList.add('webxr-button');
   document.body.appendChild(btn);
 
@@ -142,26 +152,38 @@ function initThree(){
   const dir = new THREE.DirectionalLight(0xffffff, 0.6); dir.position.set(0.5,1,0.5); scene.add(dir);
 
   window.addEventListener('resize', onWindowResize);
+
   setNormalLoop();
+
+  // XR session hooks
+  renderer.xr.addEventListener('sessionstart', ()=>{
+    inVR = true;
+    applyEyeLayers();      // 좌/우 카메라 레이어 필터 적용
+  });
+  renderer.xr.addEventListener('sessionend', ()=>{
+    inVR = false;
+    camera.layers.enableAll();
+    setNormalLoop();
+  });
 }
 
-/* ----------- render loops ----------- */
+/* ---------- Render loops ---------- */
 function setNormalLoop(){
   renderer.setScissorTest(false);
-  renderer.setAnimationLoop(()=>{ renderMonoOrStereo(); });
+  renderer.setAnimationLoop(()=>{ renderer.render(scene, camera); });
 }
 function setSplitLoop(){
   renderer.setAnimationLoop(()=>{
-    // 좌/우 반분 렌더(PC 미리보기)
+    // 좌/우 반분
     const w = renderer.domElement.width, h = renderer.domElement.height;
     renderer.setScissorTest(true);
 
-    // Left half = left eye layers
+    // Left half
     camera.layers.disableAll(); camera.layers.enable(LAYER_LEFT);
     renderer.setScissor(0,0,w/2,h); renderer.setViewport(0,0,w/2,h);
     renderer.render(scene, camera);
 
-    // Right half = right eye layers
+    // Right half
     camera.layers.disableAll(); camera.layers.enable(LAYER_RIGHT);
     renderer.setScissor(w/2,0,w/2,h); renderer.setViewport(w/2,0,w/2,h);
     renderer.render(scene, camera);
@@ -169,20 +191,10 @@ function setSplitLoop(){
     renderer.setScissorTest(false);
   });
 }
-function renderMonoOrStereo(){
-  if(!inVR && splitPreview){
-    // split loop handles rendering
-    return;
-  }
-  // 일반 단일 렌더(모노 또는 카메라 레이어 전체)
-  camera.layers.enableAll();
-  renderer.render(scene, camera);
-}
 
-/* ----------- helpers ----------- */
+/* ---------- Helpers ---------- */
 function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
 function onWindowResize(){ camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); }
-
 function disposeMaterial(m){ try{ if(m.map) m.map.dispose(); m.dispose(); }catch(e){} }
 function makeThumbDataURL(bitmap, targetW=128){
   const sx = targetW;
@@ -210,7 +222,7 @@ async function loadImageBitmap(file){
   }
 }
 
-/* ----------- Base image ----------- */
+/* ---------- Base (always 1) ---------- */
 async function setBaseImage(file){
   try{
     const bmp = await loadImageBitmap(file);
@@ -233,17 +245,16 @@ async function setBaseImage(file){
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness:0.85, metalness:0.0, side: THREE.DoubleSide, transparent:true, opacity:1 });
     baseMesh = new THREE.Mesh(geo, mat);
     baseMesh.userData = { pixelWidth: W, pixelHeight: H, worldWidth: W*scale, worldHeight: H*scale, scale };
-    scene.add(baseMesh);
-
-    // 초기 레이어(모노)
     baseMesh.layers.set(LAYER_MONO);
+    baseMesh.visible = true;
+    scene.add(baseMesh);
 
     const fitZ = Math.max(W*scale, H*scale) / Math.tan(THREE.MathUtils.degToRad(camera.fov/2));
     camera.position.set(0,0, Math.max(0.8, fitZ*0.7));
   }catch(err){ console.error('setBaseImage error', err); alert('원본 이미지 로드 실패 — 콘솔 확인'); }
 }
 
-/* ----------- Pieces (max 20) ----------- */
+/* ---------- Pieces (max 20) ---------- */
 async function addPieceFile(file){
   if(pieces.length >= 20){ alert('최대 20개 조각입니다. 일부를 삭제하세요.'); return; }
   try{
@@ -252,36 +263,30 @@ async function addPieceFile(file){
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
 
-    let worldW, worldH;
-    if(baseMesh){
-      const s = baseMesh.userData.scale;
-      worldW = bmp.width  * s;
-      worldH = bmp.height * s;
-    } else {
-      const long = Math.max(bmp.width, bmp.height);
-      const s = 1.0/long;
-      worldW = bmp.width  * s;
-      worldH = bmp.height * s;
-    }
+    // world size (base 비례)
+    let worldW, worldH, s;
+    if(baseMesh){ s = baseMesh.userData.scale; }
+    else { const long = Math.max(bmp.width, bmp.height); s = 1.0/long; }
+    worldW = bmp.width  * s;
+    worldH = bmp.height * s;
 
-    const depthWorld = parseFloat(document.getElementById('popDepth').value) * (baseMesh ? baseMesh.userData.worldWidth : 1);
-    const bodyGeo = new THREE.BoxGeometry(worldW, worldH, Math.max(0.001, depthWorld));
+    // extrude: 박스 + 앞면
+    const depthWorld = Math.max(0.001, parseFloat(document.getElementById('popDepth').value) * (baseMesh ? baseMesh.userData.worldWidth : 1));
+    const bodyGeo = new THREE.BoxGeometry(worldW, worldH, depthWorld);
     const bodyMat = new THREE.MeshStandardMaterial({ color:0x111111, roughness:0.95, transparent:true, opacity:1 });
     const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
 
     const frontGeo = new THREE.PlaneGeometry(worldW, worldH);
     const frontMat = new THREE.MeshStandardMaterial({ map: tex, transparent:true, alphaTest:0.02, side: THREE.DoubleSide, opacity:1 });
     const frontPlane = new THREE.Mesh(frontGeo, frontMat);
-    frontPlane.position.z = (Math.max(0.001, depthWorld))/2 + 0.001;
+    frontPlane.position.z = depthWorld/2 + 0.001;
 
     const group = new THREE.Group();
     group.add(bodyMesh);
     group.add(frontPlane);
     group.position.set(0,0, 0.001 + pieces.length*0.0004);
-    scene.add(group);
-
-    // 초기 레이어(모노)
     group.layers.set(LAYER_MONO);
+    scene.add(group);
 
     const thumbURL = makeThumbDataURL(bmp, 128);
     const entry = {
@@ -295,7 +300,7 @@ async function addPieceFile(file){
   }catch(err){ console.error('addPieceFile error', err); alert('조각 처리 중 오류 — 콘솔 확인'); }
 }
 
-/* ----------- UI list ----------- */
+/* ---------- List UI ---------- */
 function addPieceListItem(entry){
   const div=document.createElement('div'); div.className='pieceRow'; div.id='piece-'+entry.id;
 
@@ -338,7 +343,6 @@ function refreshOrderBadges(){
     if(p.group) p.group.position.z = 0.001 + i*0.0004;
   });
 }
-
 function movePiece(id, dir){
   const idx=pieces.findIndex(p=>p.id===id);
   const j=idx+dir;
@@ -353,7 +357,6 @@ function movePiece(id, dir){
   }
   refreshOrderBadges();
 }
-
 function removePiece(id){
   const idx=pieces.findIndex(p=>p.id===id);
   if(idx===-1) return;
@@ -367,12 +370,12 @@ function removePiece(id){
   refreshOrderBadges();
 }
 
-/* ----------- Pop / Fade / Sequence ----------- */
+/* ---------- Sequence (pieces only) ---------- */
 async function popAndFadeEntry(entry){
   const fadeDur = parseFloat(document.getElementById('fadeDuration').value) || 0.5;
   const group = entry.group;
   const startZ = group.position.z;
-  const extra = 0.12;
+  const extra = 0.12; // 살짝 튀는 연출
   const peakZ = startZ + extra;
   const halfMs = fadeDur * 1000;
 
@@ -390,14 +393,14 @@ async function popAndFadeEntry(entry){
         group.position.z = THREE.MathUtils.lerp(startZ, peakZ, eased);
         const op = THREE.MathUtils.lerp(0,1,eased);
         entry.frontPlane.material.opacity = op;
-        entry.bodyMesh.material.opacity = Math.min(1, op*0.95);
+        entry.bodyMesh.material.opacity = op*0.95;
         requestAnimationFrame(frame);
       } else if(t < 2*halfMs){
         const p = (t-halfMs)/halfMs; const eased = 1 - Math.pow(p,3);
         group.position.z = THREE.MathUtils.lerp(startZ, peakZ, eased);
         const op = THREE.MathUtils.lerp(0,1,eased);
         entry.frontPlane.material.opacity = op;
-        entry.bodyMesh.material.opacity = Math.min(1, op*0.95);
+        entry.bodyMesh.material.opacity = op*0.95;
         requestAnimationFrame(frame);
       } else {
         group.position.z = startZ;
@@ -409,7 +412,6 @@ async function popAndFadeEntry(entry){
     requestAnimationFrame(frame);
   });
 }
-
 async function startSequence(){
   if(animRunning) return;
   if(pieces.length===0){ alert('조각을 먼저 업로드하세요.'); return; }
@@ -429,6 +431,51 @@ async function startSequence(){
   animRunning = false;
 }
 
+/* ---------- Alternate (Base↔Pieces in same view) ---------- */
+function setBaseOpacity(op){ if(baseMesh){ baseMesh.material.opacity = op; } }
+function setBaseVisible(v){ if(baseMesh){ baseMesh.visible = v; } }
+function setPieceOpacity(entry, op){
+  entry.frontPlane.material.opacity = op;
+  entry.bodyMesh.material.opacity  = Math.min(1, op*0.95);
+}
+function setPieceVisible(entry, v){ entry.group.visible = v; }
+
+function hideAll(){
+  if(baseMesh){ setBaseOpacity(0); setBaseVisible(false); }
+  for(const p of pieces){ setPieceOpacity(p, 0); setPieceVisible(p, false); }
+}
+async function crossFade(fromObj, toObj){
+  const fadeDur = parseFloat(document.getElementById('fadeDuration').value) || 0.5;
+  const ms = Math.max(50, fadeDur*1000);
+  const t0 = performance.now();
+
+  if(fromObj){ fromObj.setVisible(true); }
+  if(toObj){ toObj.setVisible(true); }
+
+  return new Promise(resolve=>{
+    function frame(now){
+      const t = now - t0;
+      const p = Math.min(1, t/ms);
+      const easedIn  = 1 - Math.pow(1-p,3);
+      const easedOut = 1 - easedIn;
+
+      if(fromObj){ fromObj.setOpacity(easedOut); }
+      if(toObj){   toObj.setOpacity(easedIn);  }
+
+      if(p < 1){ requestAnimationFrame(frame); }
+      else {
+        if(fromObj){ fromObj.setOpacity(0); fromObj.setVisible(false); }
+        if(toObj){   toObj.setOpacity(1); toObj.setVisible(true); }
+        resolve();
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+function makeBaseRenderable(){ return { setOpacity: setBaseOpacity, setVisible: setBaseVisible }; }
+function makePieceRenderable(entry){
+  return { setOpacity: (op)=> setPieceOpacity(entry, op), setVisible: (v)=> setPieceVisible(entry, v) };
+}
 async function startAlternate(){
   if(animRunning) return;
   if(!baseMesh){ alert('원본 이미지를 먼저 업로드하세요.'); return; }
@@ -437,77 +484,56 @@ async function startAlternate(){
 
   const loop = document.getElementById('seqLoop').checked;
   const gapSec = parseFloat(document.getElementById('seqInterval').value) || 0.6;
+  const baseR = makeBaseRenderable();
 
   while(animRunning){
     for(let i=0;i<pieces.length && animRunning;i++){
-      // 1) Base만
       hideAll();
-      baseMesh.visible = true; setOpacityBase(1);
-      await sleep(gapSec*1000);
+      await crossFade(null, baseR); // Base fade-in
       if(!animRunning) break;
+      await sleep(gapSec*1000);
 
-      // 2) Pieces[i]만
-      hideAll();
-      setOnlyPieceVisible(i, true, 1);
+      const pieceR = makePieceRenderable(pieces[i]);
+      await crossFade(baseR, pieceR); // Base→Piece i
+      if(!animRunning) break;
       await sleep(gapSec*1000);
     }
     if(!loop) break;
   }
-  hideAll(); if(baseMesh){ baseMesh.visible=true; setOpacityBase(1); }
+  hideAll(); setBaseVisible(true); setBaseOpacity(1);
   animRunning = false;
 }
 
-/* ----------- Stereo helpers ----------- */
-function setOpacityBase(op){ if(baseMesh){ baseMesh.material.opacity = op; } }
-function setOnlyPieceVisible(idx, vis, op=1){
-  pieces.forEach((p,j)=>{
-    p.group.visible = (j===idx ? vis : false);
-    p.frontPlane.material.opacity = (j===idx ? op : 0);
-    p.bodyMesh.material.opacity  = (j===idx ? Math.min(1, op*0.95) : 0);
-  });
-}
-function hideAll(){
-  if(baseMesh){ baseMesh.visible=false; setOpacityBase(0); }
-  pieces.forEach(p=>{ p.group.visible=false; p.frontPlane.material.opacity=0; p.bodyMesh.material.opacity=0; });
-}
-
+/* ---------- Stereo (left/right) ---------- */
 function applyEyeLayers(){
-  // 어떤 눈에 Base/Pieces를 보낼지 결정
+  // 어떤 눈에 Base/Pieces를 보낼지
   const baseLayer = mapBaseToLeft ? LAYER_LEFT : LAYER_RIGHT;
   const pieceLayer= mapBaseToLeft ? LAYER_RIGHT : LAYER_LEFT;
 
   // Base
-  if(baseMesh){
-    baseMesh.layers.set(baseLayer);
-    baseMesh.visible = true;
-    setOpacityBase(1);
-  }
+  if(baseMesh){ baseMesh.layers.set(baseLayer); baseMesh.visible = true; setBaseOpacity(1); }
 
-  // Pieces: 일단 모두 비활성 레이어로 두고, 재생 시 활성 조각만 pieceLayer로 올림
-  pieces.forEach(p=>{
-    p.group.layers.set(LAYER_MONO); // 기본은 비활성(모노)
-    p.group.visible = false;
-  });
+  // Pieces는 일단 모노로 두고, 활성화 시 pieceLayer로 올림
+  pieces.forEach(p=>{ p.group.layers.set(LAYER_MONO); p.group.visible=false; });
 
-  // PC Split이거나 VR이면 카메라/서브카메라에 레이어 필터 적용
+  // VR 카메라 좌/우 레이어 필터
   if(inVR){
     const xrCam = renderer.xr.getCamera(camera);
     const cams = xrCam?.cameras || [];
     if(cams.length >= 2){
       const camL = cams[0], camR = cams[1];
       camL.layers.disableAll(); camR.layers.disableAll();
-      // 좌 카메라는 LAYER_LEFT, 우 카메라는 LAYER_RIGHT
       camL.layers.enable(LAYER_LEFT);
       camR.layers.enable(LAYER_RIGHT);
     }
-  } else if(splitPreview){
-    // Split loop에서 camera.layers를 side별로 바꿔 렌더
-    setSplitLoop();
-  } else {
-    setNormalLoop();
+  }
+
+  // PC Split 프리뷰 설정
+  if(!inVR){
+    if(splitPreview){ setSplitLoop(); }
+    else { setNormalLoop(); }
   }
 }
-
 function setActivePieceForStereo(idx){
   const pieceLayer= mapBaseToLeft ? LAYER_RIGHT : LAYER_LEFT;
   pieces.forEach((p,j)=>{
@@ -524,35 +550,33 @@ function setActivePieceForStereo(idx){
     }
   });
 }
-
-/* ----------- Stereo Alternate ----------- */
 async function startStereoAlternate(){
   if(animRunning) return;
   if(!baseMesh){ alert('원본 이미지를 먼저 업로드하세요.'); return; }
   if(pieces.length===0){ alert('조각을 1개 이상 업로드하세요.'); return; }
   animRunning = true;
 
-  // 매핑/레이어 반영
-  applyEyeLayers();
-
+  applyEyeLayers(); // 매핑 반영
   const loop = document.getElementById('seqLoop').checked;
   const gapSec = parseFloat(document.getElementById('seqInterval').value) || 0.6;
 
+  // Split 미리보기 켰는데 활성 조각이 없다면 미리 0번 보여주기
+  if(splitPreview && !inVR){ setActivePieceForStereo(0); }
+
   while(animRunning){
     for(let i=0;i<pieces.length && animRunning;i++){
-      // Base는 Base-eye에 고정 노출, Pieces는 반대 눈에서 i번째만 노출
       setActivePieceForStereo(i);
       await sleep(gapSec*1000);
     }
     if(!loop) break;
   }
-  // 종료 시: 조각 숨기고 Base만 보이도록
+  // 종료: 조각 숨기고 Base만
   pieces.forEach(p=>{ p.group.visible=false; });
   if(baseMesh){ baseMesh.visible=true; }
   animRunning = false;
 }
 
-/* ----------- UI wiring ----------- */
+/* ---------- UI Wiring ---------- */
 function hookUI(){
   const popDepth = document.getElementById('popDepth');
   const popDepthVal = document.getElementById('popDepthVal');
@@ -582,9 +606,7 @@ function hookUI(){
   document.getElementById('btnPlaceAll').addEventListener('click', ()=>{
     if(!baseMesh) return alert('원본 업로드 필요');
     const bw=baseMesh.userData.pixelWidth, bh=baseMesh.userData.pixelHeight;
-    for(const p of pieces){
-      if(p.pixelW===bw && p.pixelH===bh) p.group.position.set(0,0,0.002);
-    }
+    for(const p of pieces){ if(p.pixelW===bw && p.pixelH===bh) p.group.position.set(0,0,0.002); }
   });
 
   document.getElementById('btnClear').addEventListener('click', ()=>{
@@ -594,48 +616,50 @@ function hookUI(){
 
   document.getElementById('btnPlaySeq').addEventListener('click', ()=> startSequence());
   document.getElementById('btnPlayAlternate').addEventListener('click', ()=> startAlternate());
+  document.getElementById('btnPlayStereoAlt').addEventListener('click', ()=> startStereoAlternate());
   document.getElementById('btnStop').addEventListener('click', ()=> { animRunning=false; });
 
+  // Stereo 매핑
   document.getElementsByName('eyeMap').forEach(r=>{
     r.addEventListener('change', ()=>{
       mapBaseToLeft = (document.querySelector('input[name="eyeMap"]:checked')?.value === 'baseLeft');
-      // 매핑 변경 즉시 레이어 반영(재생 중엔 다음 프레임부터 적용)
       applyEyeLayers();
     });
   });
 
-  document.getElementById('pcSplit').addEventListener('change', (e)=>{
-    splitPreview = e.target.checked;
-    if(splitPreview && !inVR){ setSplitLoop(); } else { setNormalLoop(); }
-  });
-
-  document.getElementById('btnPlayStereoAlt').addEventListener('click', ()=> startStereoAlternate());
-
-  document.getElementById('enterVrBtn').addEventListener('click', async ()=>{
-    if(renderer.xr.isPresenting){ try{ await xrSession?.end(); }catch(e){} return; }
-    if(!navigator.xr || !navigator.xr.requestSession){ alert('WebXR 미지원'); return; }
-    try{
-      const supported = await navigator.xr.isSessionSupported('immersive-vr'); if(!supported){ alert('immersive-vr 미지원'); return; }
-      const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures:['local-floor','dom-overlay'], domOverlay:{root:document.body} });
-      xrSession = session; renderer.xr.setSession(session); enterVrBtn.textContent='Exit VR';
-      session.addEventListener('end', ()=>{ enterVrBtn.textContent='Enter VR'; xrSession=null; });
-    }catch(err){ console.error('requestSession failed', err); alert('VR 시작 실패: 콘솔 확인'); }
-  });
-
-  // WebXR 이벤트: 각 눈 레이어 배치
-  renderer.xr.addEventListener('sessionstart', ()=>{
-    inVR = true;
-    // 좌/우 카메라가 켜지면 해당 레이어만 보도록 설정
+  // PC Split 프리뷰 토글
+  const pcSplit = document.getElementById('pcSplit');
+  pcSplit.addEventListener('change', ()=>{
+    splitPreview = pcSplit.checked;
     applyEyeLayers();
+    // 미리보기 켜고 조각 존재하면 0번을 잠깐 띄워 확인 가능
+    if(splitPreview && pieces.length>0){ setActivePieceForStereo(0); }
   });
-  renderer.xr.addEventListener('sessionend', ()=>{
-    inVR = false;
-    camera.layers.enableAll();
-    setNormalLoop();
+
+  // 초기 표시값/프리뷰 반영
+  popDepthVal.textContent = (+popDepth.value).toFixed(2);
+  fadeDurationVal.textContent = (+fadeDuration.value).toFixed(2)+'s';
+  seqIntervalVal.textContent = (+seqInterval.value).toFixed(2)+'s';
+  splitPreview = pcSplit.checked;
+  if(splitPreview){ applyEyeLayers(); setSplitLoop(); }
+  else { setNormalLoop(); }
+
+  // 수동 VR 버튼
+  enterVrBtn.addEventListener('click', async ()=>{
+    if(renderer.xr.isPresenting){
+      const s = renderer.xr.getSession(); await s.end(); return;
+    }
+    if(!('xr' in navigator)){ alert('이 브라우저는 WebXR을 지원하지 않습니다.'); return; }
+    try{
+      const supported = await navigator.xr.isSessionSupported('immersive-vr');
+      if(!supported){ alert('immersive-vr 미지원'); return; }
+      const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures:['local-floor','dom-overlay'], domOverlay:{root:document.body} });
+      renderer.xr.setSession(session);
+    }catch(err){ console.error(err); alert('VR 시작 실패: HTTPS/localhost 및 호환 브라우저인지 확인하세요.'); }
   });
 }
 
-/* ----------- WebXR availability ----------- */
+/* ---------- WebXR availability ---------- */
 async function checkWebXRAvailability(){
   if(navigator.xr && navigator.xr.isSessionSupported){
     try{
@@ -643,7 +667,10 @@ async function checkWebXRAvailability(){
       enterVrBtn.disabled = !supported;
       if(!supported) console.info('immersive-vr not supported.');
     }catch(e){ enterVrBtn.disabled = true; console.warn('XR check failed', e); }
-  } else { enterVrBtn.disabled = true; console.info('WebXR API not available.'); }
+  } else {
+    enterVrBtn.disabled = true;
+    console.info('WebXR API not available.');
+  }
 }
 </script>
 </body>
